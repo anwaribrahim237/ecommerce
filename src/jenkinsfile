@@ -1,0 +1,111 @@
+
+pipeline {
+    agent any
+
+    environment {
+        DOCKER_IMAGE = 'mohamedanwar6145/anwarecommerce'
+        IMAGE_TAG = "${BUILD_NUMBER}"
+
+        AWS_REGION = 'ap-southeast-2'
+        EKS_CLUSTER_NAME = 'anwar-eks-cluster'
+    }
+
+    stages {
+
+    stage('Checkout') {
+    steps {
+        git branch: 'main',
+        url: 'https://github.com/anwaribrahim237/ecommerce.git'
+    }
+}
+
+        stage('Install Dependencies') {
+            steps {
+                bat 'npm install'
+            }
+        }
+
+        stage('Test') {
+            steps {
+                bat 'npm test -- --watchAll=false'
+            }
+        }
+
+        stage('Build React') {
+            steps {
+                bat 'npm run build'
+            }
+        }
+
+        stage('Docker Build') {
+            steps {
+                bat '''
+                docker build -t %DOCKER_IMAGE%:%IMAGE_TAG% .
+                '''
+            }
+        }
+
+        stage('Docker Push') {
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'dockerhub-creds',
+                        usernameVariable: 'DOCKER_USERNAME',
+                        passwordVariable: 'DOCKER_PASSWORD'
+                    )
+                ]) {
+                    bat '''
+                    echo %DOCKER_PASSWORD% | docker login -u %DOCKER_USERNAME% --password-stdin
+
+                    docker push %DOCKER_IMAGE%:%IMAGE_TAG%
+
+                    docker logout
+                    '''
+                }
+            }
+        }
+
+        stage('Connect AWS EKS') {
+            steps {
+                withCredentials([
+                    [
+                        $class: 'AmazonWebServicesCredentialsBinding',
+                        credentialsId: 'aws-credentials'
+                    ]
+                ]) {
+                    bat '''
+                    aws eks update-kubeconfig --region %AWS_REGION% --name %EKS_CLUSTER_NAME%
+
+                    kubectl get nodes
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy to EKS') {
+            steps {
+                bat '''
+                kubectl apply -f k8s/
+
+                kubectl set image deployment/ecommerce-deployment ecommerce-react=%DOCKER_IMAGE%:%IMAGE_TAG%
+
+                kubectl rollout status deployment/ecommerce-deployment --timeout=300s
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'React E-commerce deployed successfully to AWS EKS!'
+        }
+
+        failure {
+            echo 'Pipeline failed. Check Jenkins Console Output.'
+        }
+
+        always {
+            echo 'Jenkins CI/CD completed.'
+        }
+    }
+}
